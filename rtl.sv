@@ -1,11 +1,23 @@
 module l1d_cache(
-    input logic cpu_dreq,cpu_we,reset            //cpu_we=1 for store, 0 for load
-    input logic [31:0] cpu_addr,cpu_data,victim_hit,
-    input logic[1:0] request_type,     //store_type=00 for word, 01 for halfword, 10 for byte
-    output logic cpu_stall,victim_req,l1d_ready,victim_swap,victim_push,
-    input logic[127:0] refill_block,
-    output logic [31:0] victim_addr,
-    output logic [127:0] evict_block,cpu_data
+    //all data ports
+    input logic[31:0] cpu_addr,cpu_addr_from_ex,cpu_data_from_ex, //cpu side ports
+    output logic[31:0]cpu_write_data,                    
+    input logic [1:0] cpu_store_type,//cpu_store_type=00 for byte,01 for hw, 10 for word
+    input logic [127:0] victim_block,           //victim side ports
+    input logic [29:0] victim_bloc_tagline,
+    output logic [127:0] l1d_evicted_block, 
+    output logic [29:0] l1_evict_addr,    
+    input logic [127:0] l2_read_block,        //l2 side ports
+    input logic [29:0] l2_read_block_tagline
+    output logic [29:0] l2_req_addr,
+    //all control signals
+    input logic cpu_store_from_ex,cpu_store_from_mem//from EX STAGE FOR FORWARDING            //cpu side signals
+    input logic cpu_req, //since cpu_store handles writes, this is only for reads
+    output logic l1d_hit,cpu_stall,   //add more conditions as the rest of the blocks are defined
+    input logic victim_hit,    //victim side signals
+    output logic l1d_evict_req,victim_req,victim_swap,  /*to request a check*/
+    input logic l2_hit,/*write req incoming from l2*/l2_req_ack,wb_buffer_full,
+    output logic l2_req,
 );
 
 typedef logic [127:0] block;
@@ -20,14 +32,35 @@ typedef struct packed {
 typedef tagline[1:0] tag_set;
 tag_set tag_mem [0:63];
 
-logic[63:0] store_buffer;         //store buffer built into l1d cache
-assign store_buffer[63:32]=cpu_addr; assign store_buffer[31:0]=cpu_data;  //contains both data to be written and address
+logic[63:0] store_buffer;         //store buffer built into l1d cache  //contains both data to be written and address
+always @(posedge clk) begin
+    if (cpu_store&&(!cpu_stall)) begin
+        store_buffer[63:32]<=cpu_addr_from_ex;
+        store_buffer[31:0]<=cpu_data_from_ex;
+    end
+end
+      
 
 
 logic [21:0] tag; logic [5:0] set_index; logic [1:0] byteoffset; logic [1:0] wordoffset;
 assign tag=cpu_addr[31:10]; assign set_index=cpu_addr[9:4]; assign wordoffset=cpu_addr[3:2]; assign byteoffset=cpu_addr[1:0];
 typedef enum {IDLE,CHECK_VC,CHECK_L2,CHECK_MAIN} state;    //define the rest of the states
 state current_state;
+
+
+logic hit_w0, hit_w1;
+logic [31:0] word_w0, word_w1;
+
+assign hit_w0  = tag_mem[set_index][0].valid && (tag_mem[set_index][0].tag == tag);    //l1 hit conditions
+assign hit_w1  = tag_mem[set_index][1].valid && (tag_mem[set_index][1].tag == tag);
+
+assign word_w0 = l1d_datamem[set_index][0][wordoffset*32 +: 32];
+assign word_w1 = l1d_datamem[set_index][1][wordoffset*32 +: 32];
+
+assign cpu_write_data=hit_w0?word_w0:word_w1;  //return word to cpu
+
+assign l1d_hit=(hit_w0||hit_w1);  //add more conditions as the rest of the blocks are defined
+
 
 always_ff@(posedge clk or negedge reset) begin
     if(!reset) begin
@@ -36,15 +69,16 @@ always_ff@(posedge clk or negedge reset) begin
             tag_mem[i][1].dirty=1'b0; tagmem[i][0].dirty=1'b0;
             tag_mem[i][1].valid=1'b0; tagmem[i][0].valid=1'b0;
         end
+    end
 
-    end 
     else begin
-        case(current_state) begin
+        case(current_state) 
             IDLE: begin
-                if (cpu_req&&(!cpu_we)) begin
-                    if (tag_mem[set_index][1].valid==1&&tag_mem[set_index][1].tag==tag)||(tag_mem[set_index][0].valid==1&&tag_mem[set_index][0].tag==tag) begin
-                        cpu_data<=(tag_mem[set_index][1].valid==1&&tag_mem[set_index][1].tag==tag)?l1d_datamem[set_index][1][wordoffset*32+:32]:l1d_datamem[set_index][0][wordoffset*32+:32];
-
+                if (cpu_req) begin
+                    if (l1d_ready) begin current_state<=IDLE; end
+                    else 
+                    
+                    
 
                     
                                                         
