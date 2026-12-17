@@ -12,7 +12,7 @@ module l1d_cache(
     output logic [29:0] l2_req_addr,
     //all control signals
     input logic cpu_store_from_ex,cpu_store_from_mem//from EX STAGE FOR FORWARDING            //cpu side signals
-    input logic cpu_req, //since cpu_store handles writes, this is only for reads
+    input logic cpu_read_req, //since cpu_store handles writes, this is only for reads
     output logic l1d_hit,cpu_stall,   //add more conditions as the rest of the blocks are defined
     input logic victim_hit,    //victim side signals
     output logic l1d_evict_req,victim_req,victim_swap,  /*to request a check*/
@@ -59,8 +59,9 @@ assign word_w1 = l1d_datamem[set_index][1][wordoffset*32 +: 32];
 
 assign cpu_write_data=hit_w0?word_w0:word_w1;  //return word to cpu
 
-assign l1d_hit=(hit_w0||hit_w1);  //add more conditions as the rest of the blocks are defined
-
+assign l1d_hit=(hit_w0||hit_w1);  
+//assign conditions for cpu_stall based on rest of the blocks as well
+assign victim_req=(state==CHECK_VC);
 
 always_ff@(posedge clk or negedge reset) begin
     if(!reset) begin
@@ -74,9 +75,10 @@ always_ff@(posedge clk or negedge reset) begin
     else begin
         case(current_state) 
             IDLE: begin
-                if (cpu_req) begin
-                    if (l1d_ready) begin current_state<=IDLE; end
-                    else 
+                if (cpu_read_req) begin
+                    if (l1d_hit) begin current_state<=IDLE; end
+                    else begin
+                        current_state<=CHECK_VC;
                     
                     
 
@@ -87,11 +89,14 @@ always_ff@(posedge clk or negedge reset) begin
 
 
 module victim_cache(
+    input logic l1d_evict_req,victim_req,victim_swap,
     output logic victim_hit,victim_miss,
-    input logic victim_push,victim_swap,victim_req,
-    input logic [31:0] victim_addr,
-    input logic [127:0] l1d_evicted_block,
-    output logic [127:0] victim_evict_l2,victim_refill_l1
-    output []
+
+    //output logic victim_hit,victim_miss,
+    //input logic victim_push,victim_swap,victim_req,
+    //input logic [31:0] victim_addr,
+    //input logic [127:0] l1d_evicted_block,
+    //output logic [127:0] victim_evict_l2,victim_refill_l1
+    //output []
 );
 
