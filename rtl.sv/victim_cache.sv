@@ -1,4 +1,6 @@
 module victim_cache(
+    input logic clk,reset,
+
     input logic l1d_evict_req,victim_req,victim_swap,
     input logic reset,
     output logic victim_hit,
@@ -7,6 +9,11 @@ module victim_cache(
     input logic [127:0] l1d_evicted_block, 
     input logic [29:0] l1d_evict_addr,  
     input logic [27:0] l1d_lookup_addr
+
+    output logic[127:0] victim_evict_block,    //wb buffer side ports
+    output logic [29:0] victim_evict_tagline,
+    input logic vicl2wb_buffer_full,victim_evict_ack,
+    output logic victim_evict_req,
 );
 
 logic [127:0] block_mem [0:3];
@@ -72,8 +79,11 @@ always_ff(@posedge clk or negedge reset) begin
             tag_mem_victim[i].tag<=28'b0; tag_mem_victim.valid<=1'b0;
         end
     end
-    else begin
-        if(victim_swap) begin
+    else if(victim_swap) begin
+            block_mem[target_way]<=l1d_evicted_block;
+            tag_mem_victim[target_way]<=l1d_evict_addr;
+    end
+
 
 
 

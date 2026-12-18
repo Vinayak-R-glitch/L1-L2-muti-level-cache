@@ -1,4 +1,5 @@
 module l1d_cache(
+    input logic clk,reset,
     //cpu side ports
     input logic[31:0] cpu_addr,cpu_addr_from_ex,cpu_data_from_ex, 
     output logic[31:0]cpu_write_data,                    
@@ -12,9 +13,9 @@ module l1d_cache(
     output logic [27:0] l1d_lookup_addr, 
 
      //l2 side ports   
-    input logic [127:0] l2_read_block,       
-    input logic [29:0] l2_read_block_tagline,
-    output logic [29:0] l2_req_addr,
+    input logic [127:0] l2_read_block_l1d,       
+    input logic [29:0] l2_read_block_tagline_l1d,
+    output logic [27:0] l2_req_addr_l1d,
 
     //cpu side signals
     input logic cpu_store_from_ex,cpu_store_from_mem,//from EX STAGE FOR FORWARDING            
@@ -28,8 +29,13 @@ module l1d_cache(
     output logic l1d_evict_req,victim_req,victim_swap,  /*to request a check*/
 
     //l2 side signals
-    input logic l2_hit,/*write req incoming from l2*/l2_req_ack,wb_buffer_full,l2_ready,
-    output logic l2_req
+    input logic l2_hit_l1d,/*write req incoming from l2*/l2_req_ack_l1d,l2_ready_l1d,
+    input logic vicl2wb_buffer_full,
+    output logic l2_req_l1d,
+
+    input logic [127:0] snoop_block,
+    input logic [29:0] snoop_tagline,         //snoop hit ports
+    input logic snoop_hit
 );
 
 assign l1d_state=current_state;
@@ -57,7 +63,7 @@ always @(posedge clk) begin
     end
 end
       
-assign cpu_stall_l1d=(((current_state != IDLE) && !l1d_ready) || ((current_state == IDLE) && cpu_read_req && !l1dhit));
+assign cpu_stall_l1d=(((current_state != IDLE) && !l1d_ready) || ((current_state == IDLE) && cpu_read_req && !l1d_hit));
 
 logic lru_tracker [0:63];  //set structure-- [BLOCK1][BLOCK0], if lru bit for set=1, BLOCK1 is the LRU, else BLOCK 0 is the lru
 always_ff@(posedge clk or negedge reset) begin
@@ -68,7 +74,7 @@ always_ff@(posedge clk or negedge reset) begin
     end
     else begin
         if ((current_state!=IDLE&&l1d_ready)||(current_state==IDLE&&l1d_hit&&(cpu_read_req||cpu_store_from_mem)&&(!cpu_stall_global))) begin
-            if (state!=IDLE) begin lru_tracker[set_index]<=~lru_tracker[set_index]; end
+            if (current_state!=IDLE) begin lru_tracker[set_index]<=~lru_tracker[set_index]; end
             else begin lru_tracker[set_index]<=hit_w1?1'b0:1'b1; end
         end
     end
@@ -87,8 +93,6 @@ assign hit_w1  = tag_mem_l1d[set_index][1].valid && (tag_mem_l1d[set_index][1].t
 assign word_w0 = l1d_datamem[set_index][0][wordoffset*32 +: 32];
 assign word_w1 = l1d_datamem[set_index][1][wordoffset*32 +: 32];
 
-assign cpu_write_data=hit_w0?word_w0:word_w1;  //return word to cpu
-
 assign l1d_hit=(hit_w0||hit_w1);  
 //assign conditions for cpu_stall based on rest of the blocks as well
 assign victim_req=(current_state==CHECK_VC);
@@ -98,8 +102,9 @@ assign victim_swap=(victim_req&&victim_hit);
 assign l1d_ready=((current_state==IDLE)&&l1d_hit)||((current_state==CHECK_VC)&&(victim_hit))|| //add conditions for every case--l1d hit, l1d miss and victim hit etc, this is the final ready signal
 
 assign l1d_evict_addr=(current_state!=IDLE)?(lru_tracker[set_index]?{tag_mem_l1d[set_index][1],set_index}:{tag_mem_l1d[set_index][0],set_index}):30'b0;
-assign l1d_evicted_block=(current_state!=IDLE)&&(lru_tracker[set_index])?l1d_datamem[set_index][1]:l1d_datamem[set_index][0];
+assign l1d_evicted_block=(current_state!=IDLE)?(lru_tracker[set_index]?l1d_datamem[set_index][1]:l1d_datamem[set_index][0]):128'b0;
 
+assign l2_req_l1d=(current_state==CHECK_L2);
 
 logic [23:0] tag_effective;  /*since both writes from the store buffer and write from the other caches happens
 happens simultaneously, we need to mask the bits of the incoming blocks from the other cache depending on the type of cache hit,
@@ -135,13 +140,20 @@ always_comb begin            //creates the block to be written into the suitable
     end
 end
 
+always_comb begin
+    cpu_write_data=32'b0;
+    if(current_state==IDLE&&cpu_read_req&&l1d_hit) begin cpu_write_data=hit_w0?word_w0:word_w1; end
+    else if (current_state==CHECK_VC&&cpu_read_req&&victim_hit) begin
+        cpu_write_data=victim_block[wordoffset*32+:32];
+    end //define rest
+
 
 always_ff@(posedge clk or negedge reset) begin
     if(!reset) begin
         current_state<=IDLE;            //ai mode says reset logic is incomplete look into that something about a done signal and sb_valid signal
         for (int i=0; i<64; i++) begin
-            tag_mem_l1d[i][1].dirty=1'b0; tag_mem_l1d[i][0].dirty=1'b0;
-            tag_mem_l1d[i][1].valid=1'b0; tag_mem_l1d[i][0].valid=1'b0;
+            tag_mem_l1d[i][1].dirty<=1'b0; tag_mem_l1d[i][0].dirty<=1'b0;
+            tag_mem_l1d[i][1].valid<=1'b0; tag_mem_l1d[i][0].valid<=1'b0;
         end
     end
 
@@ -165,19 +177,25 @@ always_ff@(posedge clk or negedge reset) begin
                         l1d_lookup_addr<=cpu_addr[31:4];
                     end
                 end
+                else begin current_state<=IDLE; end
             end
                 
             CHECK_VC: begin
-                if (victim_hit) begin
-                    if (lru_tracker[set_index]==1'b1) begin          //dont forget to set valid and dirty bits during writes
-                        l1d_datamem[set_index][1]<=victim_block;
-                        tag_mem_l1d[set_index][1]<=victim_block_tagline;
-                        current_state<=IDLE;
-                    end else begin
-                        l1d_datamem[set_index][0]<=victim_block;
-                        tag_mem_l1d[set_index][0]<=victim_block_tagline;
-                        current_state<=IDLE;
+                if (cpu_read_req) begin
+                    if (victim_hit) begin
+                        if (lru_tracker[set_index]==1'b1) begin          //dont forget to set valid and dirty bits during writes
+                            l1d_datamem[set_index][1]<=victim_block;
+                            tag_mem_l1d[set_index][1]<=victim_block_tagline[29:6]; 
+                            current_state<=IDLE;
+                        end else begin
+                            l1d_datamem[set_index][0]<=victim_block;
+                            tag_mem_l1d[set_index][0]<=victim_block_tagline[29:6];
+                            current_state<=IDLE;
+                        end
                     end
+                    else begin
+                        current_state<=CHECK_L2;
+                        l2_req_addr_l1d<=cpu_addr[]
 
 
                     
